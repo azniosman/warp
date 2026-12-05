@@ -58,10 +58,12 @@ use crate::prompt::editor_modal::OpenSource as PromptEditorOpenSource;
 use crate::server::telemetry::{InputUXChangeOrigin, TelemetryEvent};
 use crate::settings::app_icon::{AppIcon, AppIconSettings, ShowDockIconState};
 use crate::settings::{
-    AIFontName, AISettings, AppEditorSettings, CodeSettings, CursorBlink, CursorBlinkEnabled,
-    CursorDisplayType, DEFAULT_MONOSPACE_FONT_NAME, EnforceMinimumContrast, FocusPaneOnHover,
-    FontSettings, FontSettingsChangedEvent, GPUSettings, InputBoxType, InputModeSettings,
-    InputModeState, InputSettings, InputSettingsChangedEvent, MonospaceFontName, PaneSettings,
+    AIFontName, AISettings, AppEditorSettings, CRTSettings, CRTSettingsChangedEvent, CodeSettings,
+    CrtBloom, CrtBrightness, CrtEffectsEnabled, CrtRasterization, CrtRasterizationMode,
+    CrtRgbShift, CrtScreenCurvature, CursorBlink, CursorBlinkEnabled, CursorDisplayType,
+    DEFAULT_MONOSPACE_FONT_NAME, EnforceMinimumContrast, FocusPaneOnHover, FontSettings,
+    FontSettingsChangedEvent, GPUSettings, InputBoxType, InputModeSettings, InputModeState,
+    InputSettings, InputSettingsChangedEvent, MonospaceFontName, PaneSettings,
     ShouldDimInactivePanes, ThemeSettings, UseSystemTheme, UseThinStrokes, active_theme_kind,
     respect_system_theme,
 };
@@ -503,6 +505,16 @@ pub enum AppearancePageAction {
     ToggleToolsPanelWarpDrive,
     ToggleToolsPanelConversationHistory,
     SetEnforceMinimumContrast(EnforceMinimumContrast),
+    ToggleCrtEffects,
+    SetCrtBloom(f32),
+    CrtBloomSliderDragged(f32),
+    SetCrtBrightness(f32),
+    CrtBrightnessSliderDragged(f32),
+    SetCrtRgbShift(f32),
+    CrtRgbShiftSliderDragged(f32),
+    SetCrtScreenCurvature(f32),
+    CrtScreenCurvatureSliderDragged(f32),
+    SetCrtRasterizationMode(CrtRasterizationMode),
     OpenUrl(String),
     ToggleFocusPaneOnHover,
     ToggleInputMode,
@@ -534,6 +546,11 @@ pub struct AppearanceSettingsPageView {
     valid_new_window_rows: bool,
     opacity_state: SliderStateHandle,
     blur_state: SliderStateHandle,
+    crt_bloom_state: SliderStateHandle,
+    crt_brightness_state: SliderStateHandle,
+    crt_rgb_shift_state: SliderStateHandle,
+    crt_screen_curvature_state: SliderStateHandle,
+    crt_rasterization_dropdown: ViewHandle<Dropdown<AppearancePageAction>>,
     font_family_dropdown: ViewHandle<FilterableDropdown<AppearancePageAction>>,
     font_weight_dropdown: ViewHandle<Dropdown<AppearancePageAction>>,
     #[allow(dead_code)]
@@ -612,6 +629,27 @@ impl TypedActionView for AppearanceSettingsPageView {
                             .enforce_minimum_contrast
                             .set_value(*value, ctx,)
                     );
+                });
+            }
+            ToggleCrtEffects => {
+                CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+                    report_if_error!(crt_settings.crt_effects_enabled.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            SetCrtBloom(value) | CrtBloomSliderDragged(value) => self.set_crt_bloom(*value, ctx),
+            SetCrtBrightness(value) | CrtBrightnessSliderDragged(value) => {
+                self.set_crt_brightness(*value, ctx)
+            }
+            SetCrtRgbShift(value) | CrtRgbShiftSliderDragged(value) => {
+                self.set_crt_rgb_shift(*value, ctx)
+            }
+            SetCrtScreenCurvature(value) | CrtScreenCurvatureSliderDragged(value) => {
+                self.set_crt_screen_curvature(*value, ctx)
+            }
+            SetCrtRasterizationMode(value) => {
+                CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+                    report_if_error!(crt_settings.crt_rasterization_mode.set_value(*value, ctx));
                 });
             }
             SetWorkspaceDecorationVisibility(value) => {
@@ -1037,6 +1075,32 @@ impl AppearanceSettingsPageView {
             me.handle_tab_settings_event(event, ctx)
         });
 
+        ctx.subscribe_to_model(&CRTSettings::handle(ctx), |me, _, event, ctx| {
+            match event {
+                CRTSettingsChangedEvent::CrtBloom { .. } => {
+                    // Reset the slider state so that it uses the current value on the next render.
+                    me.crt_bloom_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtBrightness { .. } => {
+                    me.crt_brightness_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtRgbShift { .. } => {
+                    me.crt_rgb_shift_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtScreenCurvature { .. } => {
+                    me.crt_screen_curvature_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtRasterization { .. } => {
+                    let mode = *CRTSettings::as_ref(ctx).crt_rasterization_mode;
+                    me.crt_rasterization_dropdown.update(ctx, |dropdown, ctx| {
+                        dropdown.set_selected_by_name(mode.as_dropdown_label(), ctx);
+                    });
+                }
+                _ => {}
+            }
+            ctx.notify();
+        });
+
         // we need to update the switch if the setting gets changed elsewhere, like command palette
         ctx.subscribe_to_model(&AppEditorSettings::handle(ctx), |_, _, _, ctx| {
             ctx.notify();
@@ -1321,6 +1385,11 @@ impl AppearanceSettingsPageView {
             valid_new_window_rows: true,
             opacity_state: Default::default(),
             blur_state: Default::default(),
+            crt_bloom_state: Default::default(),
+            crt_brightness_state: Default::default(),
+            crt_rgb_shift_state: Default::default(),
+            crt_screen_curvature_state: Default::default(),
+            crt_rasterization_dropdown: Self::build_crt_rasterization_dropdown(ctx),
             font_family_dropdown,
             font_weight_dropdown,
             thin_strokes_dropdown,
@@ -1490,6 +1559,23 @@ impl AppearanceSettingsPageView {
         }
 
         categories.push(Category::new("Text", text_settings_widgets));
+
+        if CRTSettings::as_ref(ctx)
+            .crt_effects_enabled
+            .is_supported_on_current_platform()
+        {
+            categories.push(Category::new(
+                "CRT Effects",
+                vec![
+                    Box::new(CrtEffectsEnabledWidget::default()),
+                    Box::new(CrtBloomWidget::default()),
+                    Box::new(CrtBrightnessWidget::default()),
+                    Box::new(CrtRgbShiftWidget::default()),
+                    Box::new(CrtScreenCurvatureWidget::default()),
+                    Box::new(CrtRasterizationWidget::default()),
+                ],
+            ));
+        }
 
         categories.push(Category::new(
             "Cursor",
@@ -2605,6 +2691,65 @@ impl AppearanceSettingsPageView {
             WindowBackdrop::Acrylic => "Acrylic",
             WindowBackdrop::MicaAlt => "Mica Alt",
         }
+    }
+
+    fn build_crt_rasterization_dropdown(
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<Dropdown<AppearancePageAction>> {
+        ctx.add_typed_action_view(|ctx| {
+            let mut dropdown = Dropdown::new(ctx);
+            dropdown.set_items(
+                CrtRasterizationMode::ALL
+                    .into_iter()
+                    .map(|mode| {
+                        DropdownItem::new(
+                            mode.as_dropdown_label(),
+                            AppearancePageAction::SetCrtRasterizationMode(mode),
+                        )
+                    })
+                    .collect(),
+                ctx,
+            );
+            dropdown.set_selected_by_action(
+                AppearancePageAction::SetCrtRasterizationMode(
+                    *CRTSettings::as_ref(ctx).crt_rasterization_mode,
+                ),
+                ctx,
+            );
+            dropdown
+        })
+    }
+
+    fn set_crt_bloom(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_bloom.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_brightness(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_brightness.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_rgb_shift(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_rgb_shift.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_screen_curvature(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_screen_curvature.set_value(value, ctx));
+        });
+        ctx.notify();
     }
     fn build_workspace_decoration_visibility_dropdown(
         ctx: &mut ViewContext<Self>,
@@ -4619,6 +4764,292 @@ impl SettingsWidget for MinimumContrastWidget {
             ),
             None,
             &view.enforce_min_contrast_dropdown,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtEffectsEnabledWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for CrtEffectsEnabledWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt effects retro scanlines"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<AppearancePageAction>(
+            "CRT effects".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtEffectsEnabled::storage_key(),
+                CrtEffectsEnabled::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*CRTSettings::as_ref(app).crt_effects_enabled)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(AppearancePageAction::ToggleCrtEffects);
+                })
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtBloomWidget {}
+
+impl SettingsWidget for CrtBloomWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt bloom glow"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_bloom;
+        render_body_item::<AppearancePageAction>(
+            format!("Bloom: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtBloom::storage_key(),
+                CrtBloom::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_bloom_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtBloomSliderDragged(val))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtBloom(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtBrightnessWidget {}
+
+impl SettingsWidget for CrtBrightnessWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt brightness"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_brightness;
+        render_body_item::<AppearancePageAction>(
+            format!("Brightness: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtBrightness::storage_key(),
+                CrtBrightness::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_brightness_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtBrightnessSliderDragged(val))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtBrightness(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtRgbShiftWidget {}
+
+impl SettingsWidget for CrtRgbShiftWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt rgb shift chromatic aberration"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_rgb_shift;
+        render_body_item::<AppearancePageAction>(
+            format!("RGB shift: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtRgbShift::storage_key(),
+                CrtRgbShift::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_rgb_shift_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtRgbShiftSliderDragged(val))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtRgbShift(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtScreenCurvatureWidget {}
+
+impl SettingsWidget for CrtScreenCurvatureWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt screen curvature"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_screen_curvature;
+        render_body_item::<AppearancePageAction>(
+            format!("Screen curvature: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtScreenCurvature::storage_key(),
+                CrtScreenCurvature::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_screen_curvature_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(
+                        AppearancePageAction::CrtScreenCurvatureSliderDragged(val),
+                    )
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtScreenCurvature(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtRasterizationWidget {}
+
+impl SettingsWidget for CrtRasterizationWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt rasterization scanline pixel subpixel"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_dropdown_item(
+            appearance,
+            "Rasterization",
+            None,
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtRasterization::storage_key(),
+                CrtRasterization::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            None,
+            &view.crt_rasterization_dropdown,
         )
     }
 }
