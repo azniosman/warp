@@ -371,6 +371,21 @@ impl Presenter {
         if let Some(repaint_at) = repaint_at {
             ctx.manage_delayed_repaint_timers(self.window_id, repaint_at);
         }
+        // CRT animated effects (Gapoterm port, M3 part 2): Warp renders
+        // only on invalidation, so while flicker / static noise / the
+        // glowing line are active, keep requesting redraws at the
+        // effects' stepped-clock cadence through the same delayed-repaint
+        // mechanism animated images use (repaint_after above). This is
+        // self-limiting: the timer fires once, redraws, and only
+        // re-arms here if a scene is built again with the animated
+        // effects still enabled — disabling them (or zeroing all three
+        // sliders) stops the cycle after at most one extra frame.
+        if ctx.rendering_config().crt_effects.has_animated_effects() {
+            ctx.manage_delayed_repaint_timers(
+                self.window_id,
+                Instant::now() + crate::rendering::CRT_ANIMATED_FRAME_INTERVAL,
+            );
+        }
         ctx.manage_pending_assets(self.window_id, pending_assets);
         let scene = Rc::new(scene);
         self.scene = Some(scene.clone());

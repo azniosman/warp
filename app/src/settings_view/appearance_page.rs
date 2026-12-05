@@ -59,13 +59,13 @@ use crate::server::telemetry::{InputUXChangeOrigin, TelemetryEvent};
 use crate::settings::app_icon::{AppIcon, AppIconSettings, ShowDockIconState};
 use crate::settings::{
     AIFontName, AISettings, AppEditorSettings, CRTSettings, CRTSettingsChangedEvent, CodeSettings,
-    CrtBloom, CrtBrightness, CrtEffectsEnabled, CrtRasterization, CrtRasterizationMode,
-    CrtRgbShift, CrtScreenCurvature, CursorBlink, CursorBlinkEnabled, CursorDisplayType,
-    DEFAULT_MONOSPACE_FONT_NAME, EnforceMinimumContrast, FocusPaneOnHover, FontSettings,
-    FontSettingsChangedEvent, GPUSettings, InputBoxType, InputModeSettings, InputModeState,
-    InputSettings, InputSettingsChangedEvent, MonospaceFontName, PaneSettings,
-    ShouldDimInactivePanes, ThemeSettings, UseSystemTheme, UseThinStrokes, active_theme_kind,
-    respect_system_theme,
+    CrtBloom, CrtBrightness, CrtEffectsEnabled, CrtFlickering, CrtGlowingLine, CrtRasterization,
+    CrtRasterizationMode, CrtRgbShift, CrtScreenCurvature, CrtStaticNoise, CursorBlink,
+    CursorBlinkEnabled, CursorDisplayType, DEFAULT_MONOSPACE_FONT_NAME, EnforceMinimumContrast,
+    FocusPaneOnHover, FontSettings, FontSettingsChangedEvent, GPUSettings, InputBoxType,
+    InputModeSettings, InputModeState, InputSettings, InputSettingsChangedEvent, MonospaceFontName,
+    PaneSettings, ShouldDimInactivePanes, ThemeSettings, UseSystemTheme, UseThinStrokes,
+    active_theme_kind, respect_system_theme,
 };
 use crate::terminal::block_list_viewport::InputMode;
 use crate::terminal::blockgrid_element::BlockGridElement;
@@ -515,6 +515,12 @@ pub enum AppearancePageAction {
     SetCrtScreenCurvature(f32),
     CrtScreenCurvatureSliderDragged(f32),
     SetCrtRasterizationMode(CrtRasterizationMode),
+    SetCrtFlickering(f32),
+    CrtFlickeringSliderDragged(f32),
+    SetCrtStaticNoise(f32),
+    CrtStaticNoiseSliderDragged(f32),
+    SetCrtGlowingLine(f32),
+    CrtGlowingLineSliderDragged(f32),
     OpenUrl(String),
     ToggleFocusPaneOnHover,
     ToggleInputMode,
@@ -551,6 +557,9 @@ pub struct AppearanceSettingsPageView {
     crt_rgb_shift_state: SliderStateHandle,
     crt_screen_curvature_state: SliderStateHandle,
     crt_rasterization_dropdown: ViewHandle<Dropdown<AppearancePageAction>>,
+    crt_flickering_state: SliderStateHandle,
+    crt_static_noise_state: SliderStateHandle,
+    crt_glowing_line_state: SliderStateHandle,
     font_family_dropdown: ViewHandle<FilterableDropdown<AppearancePageAction>>,
     font_weight_dropdown: ViewHandle<Dropdown<AppearancePageAction>>,
     #[allow(dead_code)]
@@ -651,6 +660,15 @@ impl TypedActionView for AppearanceSettingsPageView {
                 CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
                     report_if_error!(crt_settings.crt_rasterization_mode.set_value(*value, ctx));
                 });
+            }
+            SetCrtFlickering(value) | CrtFlickeringSliderDragged(value) => {
+                self.set_crt_flickering(*value, ctx)
+            }
+            SetCrtStaticNoise(value) | CrtStaticNoiseSliderDragged(value) => {
+                self.set_crt_static_noise(*value, ctx)
+            }
+            SetCrtGlowingLine(value) | CrtGlowingLineSliderDragged(value) => {
+                self.set_crt_glowing_line(*value, ctx)
             }
             SetWorkspaceDecorationVisibility(value) => {
                 self.set_workspace_decoration_visibility(*value, ctx)
@@ -1096,6 +1114,15 @@ impl AppearanceSettingsPageView {
                         dropdown.set_selected_by_name(mode.as_dropdown_label(), ctx);
                     });
                 }
+                CRTSettingsChangedEvent::CrtFlickering { .. } => {
+                    me.crt_flickering_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtStaticNoise { .. } => {
+                    me.crt_static_noise_state.reset_offset();
+                }
+                CRTSettingsChangedEvent::CrtGlowingLine { .. } => {
+                    me.crt_glowing_line_state.reset_offset();
+                }
                 _ => {}
             }
             ctx.notify();
@@ -1390,6 +1417,9 @@ impl AppearanceSettingsPageView {
             crt_rgb_shift_state: Default::default(),
             crt_screen_curvature_state: Default::default(),
             crt_rasterization_dropdown: Self::build_crt_rasterization_dropdown(ctx),
+            crt_flickering_state: Default::default(),
+            crt_static_noise_state: Default::default(),
+            crt_glowing_line_state: Default::default(),
             font_family_dropdown,
             font_weight_dropdown,
             thin_strokes_dropdown,
@@ -1573,6 +1603,9 @@ impl AppearanceSettingsPageView {
                     Box::new(CrtRgbShiftWidget::default()),
                     Box::new(CrtScreenCurvatureWidget::default()),
                     Box::new(CrtRasterizationWidget::default()),
+                    Box::new(CrtFlickeringWidget::default()),
+                    Box::new(CrtStaticNoiseWidget::default()),
+                    Box::new(CrtGlowingLineWidget::default()),
                 ],
             ));
         }
@@ -2748,6 +2781,30 @@ impl AppearanceSettingsPageView {
         let value = value.clamp(0., 1.);
         CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
             report_if_error!(crt_settings.crt_screen_curvature.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_flickering(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_flickering.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_static_noise(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_static_noise.set_value(value, ctx));
+        });
+        ctx.notify();
+    }
+
+    fn set_crt_glowing_line(&mut self, value: f32, ctx: &mut ViewContext<Self>) {
+        let value = value.clamp(0., 1.);
+        CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
+            report_if_error!(crt_settings.crt_glowing_line.set_value(value, ctx));
         });
         ctx.notify();
     }
@@ -5050,6 +5107,166 @@ impl SettingsWidget for CrtRasterizationWidget {
             ),
             None,
             &view.crt_rasterization_dropdown,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtFlickeringWidget {}
+
+impl SettingsWidget for CrtFlickeringWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt flickering flicker"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_flickering;
+        render_body_item::<AppearancePageAction>(
+            format!("Flickering: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtFlickering::storage_key(),
+                CrtFlickering::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_flickering_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtFlickeringSliderDragged(val))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtFlickering(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtStaticNoiseWidget {}
+
+impl SettingsWidget for CrtStaticNoiseWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt static noise grain"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_static_noise;
+        render_body_item::<AppearancePageAction>(
+            format!("Static noise: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtStaticNoise::storage_key(),
+                CrtStaticNoise::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_static_noise_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtStaticNoiseSliderDragged(
+                        val,
+                    ))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtStaticNoise(val))
+                })
+                .build()
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct CrtGlowingLineWidget {}
+
+impl SettingsWidget for CrtGlowingLineWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "crt glowing line sweep"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let value = *CRTSettings::as_ref(app).crt_glowing_line;
+        render_body_item::<AppearancePageAction>(
+            format!("Glowing line: {:.0}%", value * 100.),
+            None,
+            LocalOnlyIconState::for_setting(
+                CrtGlowingLine::storage_key(),
+                CrtGlowingLine::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .slider(view.crt_glowing_line_state.clone())
+                .with_range(0. ..1.)
+                .with_default_value(value)
+                .with_style(UiComponentStyles {
+                    width: Some(OPACITY_SLIDER_WIDTH),
+                    // Margin is 3. to add up with 7. padding on slider for a total of 10.
+                    margin: Some(Coords::default().top(3.).bottom(3.)),
+                    ..Default::default()
+                })
+                .on_drag(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::CrtGlowingLineSliderDragged(
+                        val,
+                    ))
+                })
+                .on_change(|ctx, _, val| {
+                    ctx.dispatch_typed_action(AppearancePageAction::SetCrtGlowingLine(val))
+                })
+                .build()
+                .finish(),
+            None,
         )
     }
 }
