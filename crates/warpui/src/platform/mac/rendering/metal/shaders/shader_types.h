@@ -38,13 +38,24 @@ typedef struct {
 
 // Uniforms for the CRT post-processing pass (Gapoterm port, M1 static
 // effects). Field order mirrors gapoterm's terminal_static.frag ubuf,
-// minus the Qt-supplied qt_Matrix/qt_Opacity.
+// minus the Qt-supplied qt_Matrix/qt_Opacity. The M3 rasterization
+// fields are appended after the original five floats. The virtual
+// resolution is two separate floats, NOT a vector_float2: bindgen maps
+// vector_float2 to a 4-byte-aligned [f32; 2], so after five floats the
+// Rust struct would place a float2 at byte 20 while C/MSL place it at
+// byte 24 (8-byte alignment) — the shader then reads garbage and the
+// rasterization silently no-ops. Plain floats keep every offset a
+// multiple of 4 and identical in C, Rust and MSL (36 bytes total).
 typedef struct {
   float screen_curvature;
   float frame_size;
   float rgb_shift;
   float bloom;
   float screen_brightness;
+  float virtual_resolution_x;
+  float virtual_resolution_y;
+  uint rasterization_mode;
+  float rasterization_intensity;
 } PerCrtUniforms;
 
 typedef struct {

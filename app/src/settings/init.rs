@@ -16,12 +16,13 @@ use super::initializer::SettingsInitializer;
 use super::native_preference::NativePreferenceSettings;
 use super::{
     AISettings, AccessibilitySettings, AliasExpansionSettings, AppEditorSettings,
-    BlockVisibilitySettings, ChangelogSettings, CodeSettings, DebugSettings, EmacsBindingsSettings,
-    FontSettings, FontSettingsChangedEvent, GPUSettings, InputBoxType, InputModeSettings,
-    InputSettings, LocalControlSettings, PaneSettings, SameLinePromptBlockSettings, ScrollSettings,
-    SelectionSettings, SharedObjectLimitBannerSettings, SshSettings, ThemeSettings,
-    TuiAutoupdateSettings, TuiThemeSettings, TuiVoiceSettings, TuiZeroStateSettings,
-    VimBannerSettings, WarpDrivePrivacySettings,
+    BlockVisibilitySettings, CRTSettings, ChangelogSettings, CodeSettings, DebugSettings,
+    EmacsBindingsSettings, FontSettings, FontSettingsChangedEvent, GPUSettings, InputBoxType,
+    InputModeSettings, InputSettings, LocalControlSettings, PaneSettings,
+    SameLinePromptBlockSettings, ScrollSettings, SelectionSettings,
+    SharedObjectLimitBannerSettings, SshSettings, ThemeSettings, TuiAutoupdateSettings,
+    TuiThemeSettings, TuiVoiceSettings, TuiZeroStateSettings, VimBannerSettings,
+    WarpDrivePrivacySettings,
 };
 use crate::ai::cloud_agent_settings::CloudAgentSettings;
 use crate::appearance;
@@ -73,6 +74,7 @@ pub fn register_all_settings(ctx: &mut AppContext) {
     CodeSettings::register(ctx);
     LigatureSettings::register(ctx);
     GPUSettings::register(ctx);
+    CRTSettings::register(ctx);
     ChangelogSettings::register(ctx);
     GeneralSettings::register(ctx);
     AISettings::register_and_subscribe_to_events(ctx);
@@ -117,6 +119,27 @@ pub fn register_all_settings(ctx: &mut AppContext) {
 
     #[cfg(feature = "local_fs")]
     crate::util::file::external_editor::EditorSettings::register(ctx);
+}
+
+/// Builds the renderer's CRT configuration from the CRT settings group.
+///
+/// `frame_size` and `cell_height_px` are not exposed as settings and keep
+/// their `CrtEffectsConfig` defaults.
+///
+/// The `WARP_CRT_EFFECTS=1` environment variable (the Phase 2 seam) still
+/// force-enables the effect regardless of the `crt_effects_enabled`
+/// setting, so launching with it set behaves exactly as it did before the
+/// settings existed. It is a force-on only: it never forces the effect off.
+fn crt_effects_from_settings(crt_settings: &CRTSettings) -> warpui::rendering::CrtEffectsConfig {
+    let mut crt_effects = warpui::rendering::CrtEffectsConfig::default();
+    let env_force_on = matches!(std::env::var("WARP_CRT_EFFECTS").as_deref(), Ok("1"));
+    crt_effects.enabled = env_force_on || *crt_settings.crt_effects_enabled;
+    crt_effects.bloom = *crt_settings.crt_bloom;
+    crt_effects.brightness = *crt_settings.crt_brightness;
+    crt_effects.rgb_shift = *crt_settings.crt_rgb_shift;
+    crt_effects.screen_curvature = *crt_settings.crt_screen_curvature;
+    crt_effects.rasterization_mode = crt_settings.crt_rasterization_mode.as_u32();
+    crt_effects
 }
 
 /// Key written to the platform-native store after the first successful
@@ -189,6 +212,7 @@ pub fn init(
     let gpu_settings = GPUSettings::as_ref(ctx);
     let prefer_low_power_gpu = *gpu_settings.prefer_low_power_gpu.value();
     let backend_preference = *gpu_settings.preferred_backend.value();
+    let crt_effects = crt_effects_from_settings(CRTSettings::as_ref(ctx));
 
     // Update the rendering config.
     ctx.update_rendering_config(|config| {
@@ -199,8 +223,7 @@ pub fn init(
             GPUPowerPreference::default()
         };
         config.backend_preference = backend_preference;
-        config.crt_effects.enabled =
-            matches!(std::env::var("WARP_CRT_EFFECTS").as_deref(), Ok("1"));
+        config.crt_effects = crt_effects;
     });
 
     ctx.subscribe_to_model(&FontSettings::handle(ctx), |font_settings, event, ctx| {
@@ -210,6 +233,15 @@ pub fn init(
                 config.glyphs.use_thin_strokes = use_thin_strokes;
             });
         }
+    });
+
+    // Keep the CRT rendering config in sync with the CRT settings so changes
+    // made in the settings UI take effect without a restart.
+    ctx.subscribe_to_model(&CRTSettings::handle(ctx), |crt_settings, _event, ctx| {
+        let crt_effects = crt_effects_from_settings(crt_settings.as_ref(ctx));
+        ctx.update_rendering_config(|config| {
+            config.crt_effects = crt_effects;
+        });
     });
 
     // Keep input_box_type in sync whenever honor_ps1 changes —

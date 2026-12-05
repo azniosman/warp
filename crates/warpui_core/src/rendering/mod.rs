@@ -68,6 +68,22 @@ pub struct CrtEffectsConfig {
     pub rgb_shift: f32,
     /// Brightness amount (gapoterm `brightness`).
     pub brightness: f32,
+    /// Rasterization mode (gapoterm `rasterization`): 0 = none,
+    /// 1 = scanline, 2 = pixel, 3 = subpixel, 4 = modern (gapoterm
+    /// treats 4 like 0 in the shader).
+    ///
+    /// Defaults to 1 (scanline), which diverges from gapoterm's
+    /// "Default Amber" profile — it ships rasterization 0 (off) —
+    /// because Muhammad explicitly asked to see scanlines.
+    pub rasterization_mode: u32,
+    /// Terminal cell (line) height in points, used to derive the
+    /// shader's virtual resolution (the raster mask cycles once per
+    /// cell, as in gapoterm, where virtualResolution is the terminal
+    /// grid size).
+    ///
+    /// Approximation of Warp's default line height, standing in for
+    /// true terminal-grid plumbing, which is deferred to M6.
+    pub cell_height_px: f32,
 }
 
 impl Default for CrtEffectsConfig {
@@ -76,11 +92,13 @@ impl Default for CrtEffectsConfig {
         // Loading the active theme's profile is M6; a settings UI is Phase 3.
         Self {
             enabled: false,
-            screen_curvature: 0.2,
+            screen_curvature: 0.0,
             frame_size: 0.1,
             bloom: 0.6,
             rgb_shift: 0.0,
             brightness: 0.5,
+            rasterization_mode: 1,
+            cell_height_px: 17.0,
         }
     }
 }
