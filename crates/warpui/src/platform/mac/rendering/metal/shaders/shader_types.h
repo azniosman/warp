@@ -45,7 +45,9 @@ typedef struct {
 // Rust struct would place a float2 at byte 20 while C/MSL place it at
 // byte 24 (8-byte alignment) — the shader then reads garbage and the
 // rasterization silently no-ops. Plain floats keep every offset a
-// multiple of 4 and identical in C, Rust and MSL (36 bytes total).
+// multiple of 4 and identical in C, Rust and MSL. The M3 part 2
+// animated-effect fields (time, flickering, static_noise,
+// glowing_line) are likewise plain floats (52 bytes total).
 typedef struct {
   float screen_curvature;
   float frame_size;
@@ -56,6 +58,10 @@ typedef struct {
   float virtual_resolution_y;
   unsigned int rasterization_mode;
   float rasterization_intensity;
+  float time;
+  float flickering;
+  float static_noise;
+  float glowing_line;
 } PerCrtUniforms;
 
 typedef struct {

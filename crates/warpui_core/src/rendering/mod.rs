@@ -84,7 +84,34 @@ pub struct CrtEffectsConfig {
     /// Approximation of Warp's default line height, standing in for
     /// true terminal-grid plumbing, which is deferred to M6.
     pub cell_height_px: f32,
+    /// Brightness flicker amount (gapoterm `flickering`). Animated:
+    /// needs the redraw driver (see `CRT_ANIMATED_FRAME_INTERVAL`).
+    pub flickering: f32,
+    /// Static (animated) noise amount (gapoterm `staticNoise`).
+    pub static_noise: f32,
+    /// Glowing line amount (gapoterm `glowingLine`): a bright band
+    /// that periodically sweeps down the screen.
+    pub glowing_line: f32,
 }
+
+impl CrtEffectsConfig {
+    /// Whether any animated (time-based) effect is active. While this
+    /// is true, the presenter keeps requesting redraws at
+    /// `CRT_ANIMATED_FRAME_INTERVAL` so the effects can move; Warp
+    /// otherwise renders only on invalidation.
+    pub fn has_animated_effects(&self) -> bool {
+        self.enabled && (self.flickering > 0. || self.static_noise > 0. || self.glowing_line > 0.)
+    }
+}
+
+/// Cadence of the redraw driver for animated CRT effects: 20 Hz.
+///
+/// Mirrors gapoterm's stepped clock — its `TimeManager` advances the
+/// shader `time` only every `effectsFrameSkip` (default 3) vsync
+/// frames, i.e. at 60 Hz / 3 = 20 Hz — and the renderer quantizes the
+/// `time` uniform to the same 1/20 s steps, so redrawing faster than
+/// this would only reproduce identical frames.
+pub const CRT_ANIMATED_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Default for CrtEffectsConfig {
     fn default() -> Self {
@@ -99,6 +126,10 @@ impl Default for CrtEffectsConfig {
             brightness: 0.5,
             rasterization_mode: 1,
             cell_height_px: 17.0,
+            // Default Amber's animated effects (M3 part 2).
+            flickering: 0.1,
+            static_noise: 0.1,
+            glowing_line: 0.2,
         }
     }
 }

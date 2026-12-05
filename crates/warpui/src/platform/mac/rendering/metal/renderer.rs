@@ -5,6 +5,7 @@ use std::io::Write;
 use std::mem;
 use std::ptr::NonNull;
 use std::sync::Once;
+use std::time::Instant;
 
 use dispatch2::DispatchData;
 use objc2::rc::Retained;
@@ -213,8 +214,7 @@ impl<'a> RenderPass<'a> {
         unsafe {
             encoder.setFragmentTexture_atIndex(Some(source_texture), 0);
             encoder.setFragmentTexture_atIndex(Some(bloom_texture), 1);
-            encoder
-                .setFragmentBytes_length_atIndex(uniforms_ptr, uniforms_len, 0);
+            encoder.setFragmentBytes_length_atIndex(uniforms_ptr, uniforms_len, 0);
             encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
                 MTLPrimitiveType::Triangle,
                 6,
@@ -326,6 +326,10 @@ pub struct Renderer {
     resources: Resources,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     color_pixel_format: MTLPixelFormat,
+    /// Start of the CRT animated-effects clock (M3 part 2). Elapsed
+    /// time from this instant, quantized to gapoterm's 20 Hz stepped
+    /// clock, feeds the shader's `time` uniform.
+    crt_start: Instant,
 }
 
 impl Renderer {
@@ -470,6 +474,7 @@ impl Renderer {
                 .newCommandQueue()
                 .expect("device should always vend a command queue"),
             color_pixel_format,
+            crt_start: Instant::now(),
         }
     }
 
@@ -610,10 +615,19 @@ impl Renderer {
             bloom_size,
         );
 
+        // Gapoterm's TimeManager holds the shader `time` constant
+        // between updates and only advances it every `effectsFrameSkip`
+        // (default 3) vsync frames — a 20 Hz stepped clock. Quantizing
+        // the elapsed time to 1/20 s steps reproduces that: every frame
+        // drawn within a step sees the same `time`, so the animated
+        // effects move in discrete 50 ms ticks, exactly as in gapoterm.
+        let crt_elapsed = self.crt_start.elapsed().as_secs_f32();
+        let crt_time = (crt_elapsed * 20.).floor() / 20.;
         let crt_uniforms = shader::PerCrtUniforms::from_config(
             &scene.rendering_config().crt_effects,
             ctx.drawable_size,
             scene.scale_factor(),
+            crt_time,
         );
         render_pass.encode_crt_composite(
             &self.resources.crt_pipeline_state,
@@ -1368,16 +1382,20 @@ mod shader {
         /// cell exactly as with gapoterm's grid-sized virtualResolution;
         /// the intensity is gapoterm's smoothstep(2, 4, screenDensity)
         /// with the cell height in device pixels as the density.
+        /// Animated effects (M3 part 2): `time` is the renderer's
+        /// stepped clock (see the call site); flickering and static
+        /// noise pass through unscaled, as in ShaderTerminal.qml, while
+        /// the glowing line is scaled x0.2 there.
         pub fn from_config(
             config: &warpui_core::rendering::CrtEffectsConfig,
             drawable_size: PathfinderVector2F,
             scale_factor: f32,
+            time: f32,
         ) -> Self {
             let scale = if scale_factor > 0. { scale_factor } else { 1. };
             let logical_width = drawable_size.x() / scale;
             let logical_height = drawable_size.y() / scale;
-            let normalized_window_scale =
-                1024. / (0.5 * logical_width + 0.5 * logical_height);
+            let normalized_window_scale = 1024. / (0.5 * logical_width + 0.5 * logical_height);
             let cell_px_y = config.cell_height_px * scale;
             // Approximation: a monospace advance is roughly half the
             // line height (advance ~0.6em, line height ~1.2em). True
@@ -1393,6 +1411,10 @@ mod shader {
                 virtual_resolution_y: drawable_size.y() / cell_px_y,
                 rasterization_mode: config.rasterization_mode,
                 rasterization_intensity: smoothstep(2., 4., cell_px_y),
+                time,
+                flickering: config.flickering,
+                static_noise: config.static_noise,
+                glowing_line: config.glowing_line * 0.2,
             }
         }
     }

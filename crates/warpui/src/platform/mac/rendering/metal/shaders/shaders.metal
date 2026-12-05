@@ -502,9 +502,19 @@ float3 crt_apply_rasterization(float2 screenCoords, float3 texel, float2 virtual
     return texel;
 }
 
+// Port of gapoterm's randomPass() from terminal_dynamic.frag (M3 part 2):
+// a bright band that sweeps from the top of the screen to the bottom over
+// 1 / 0.15 ≈ 6.7 s, then repeats. `coords` are the texture coordinates
+// already multiplied by the virtual resolution, as at the GLSL call site.
+float crt_random_pass(float2 coords, float2 virtualRes, float time)
+{
+    return fract(smoothstep(-120.0, 0.0, coords.y - (virtualRes.y + 120.0) * fract(time * 0.15)));
+}
+
 // Port of gapoterm's terminal_static.frag (M1 subset: curvature, RGB shift,
 // bloom, brightness, hash dither; frame shine is M2) plus the rasterization
-// from terminal_dynamic.frag (M3, crt_apply_rasterization above). Uniform
+// from terminal_dynamic.frag (M3, crt_apply_rasterization above) and its
+// animated effects (M3 part 2: flicker, static noise, glowing line). Uniform
 // values arrive pre-scaled by the renderer (see PerCrtUniforms in Rust).
 fragment float4 crt_fragment_shader(
     CrtFragmentData in [[stage_in]],
@@ -534,13 +544,44 @@ fragment float4 crt_fragment_shader(
     txt_color.g = leftColor.g * 0.20 + rightColor.g * 0.20 + txt_color.g * 0.60;
     txt_color.b = leftColor.b * 0.30 + rightColor.b * 0.10 + txt_color.b * 0.60;
 
+    float2 virtualRes = float2(uniforms->virtual_resolution_x,
+                               uniforms->virtual_resolution_y);
+    // Index of the current 1/20 s time step (the renderer already
+    // quantized `time` to whole steps). The animated effects hash this
+    // so their random values are stable within a step and jump at step
+    // boundaries, like gapoterm's stepped clock. Bounded with fmod so
+    // the hash inputs stay small however long the app runs.
+    float time_step = fmod(floor(uniforms->time * 20.0), 2048.0);
+
+    // Animated additions (M3 part 2), mirroring gapoterm's
+    // terminal_dynamic.frag main(): a `color` term is added to the
+    // text colour BEFORE rasterization is applied to the sum.
+    //  - Static noise: gapoterm adds noiseTexel.a * staticNoise *
+    //    (1.0 - distance * 1.3), where distance is the distance from
+    //    the screen centre and the texel comes from a noise texture
+    //    re-sampled at fast-drifting offsets. A per-pixel hash of the
+    //    pixel position and the time step replaces the texture: it is
+    //    uniform in [0, 1) and constant within a step, as there.
+    //  - Glowing line: randomPass(coords * virtualResolution), with
+    //    the undistorted texture coords, as in gapoterm.
+    // Both terms are exactly zero when their uniform is 0.
+    float2 center_delta = float2(0.5) - in.texture_coordinate;
+    float center_distance = length(center_delta);
+    float static_hash = crt_rand2(in.position.xy
+                                  + float2(time_step * 17.31, time_step * 91.77));
+    float animated = static_hash * uniforms->static_noise
+        * (1.0 - center_distance * 1.3);
+    animated += crt_random_pass(in.texture_coordinate * virtualRes,
+                                virtualRes, uniforms->time)
+        * uniforms->glowing_line;
+    txt_color += float3(animated);
+
     // Rasterization (M3), applied to the scene colour before bloom is
     // composited — the same ordering as gapoterm, where the dynamic
     // pass rasterizes the text colour and bloom is added afterwards
     // by the static pass (scene -> rasterize -> bloom).
     txt_color = crt_apply_rasterization(curvatureCoords, txt_color,
-                                        float2(uniforms->virtual_resolution_x,
-                                               uniforms->virtual_resolution_y),
+                                        virtualRes,
                                         uniforms->rasterization_intensity,
                                         uniforms->rasterization_mode);
 
@@ -555,6 +596,18 @@ fragment float4 crt_fragment_shader(
     finalColor /= (1.0 + max(uniforms->bloom, 0.0));
 
     finalColor *= uniforms->screen_brightness;
+
+    // Flicker (M3 part 2): gapoterm's vertex shader computes
+    // vBrightness = 1.0 + (noiseTexel.g - 0.5) * flickering from a
+    // noise texture sampled at slowly drifting coordinates
+    // (fract(time / 2.048), fract(time / 1048.576)), and the fragment
+    // shader multiplies the final colour by it. The drifting texel is
+    // effectively a slowly-changing random value, so a hash of the
+    // time step replaces it here. Exactly 1.0 when flickering is 0.
+    if (uniforms->flickering > 0.0) {
+        float flicker_hash = crt_rand2(float2(time_step, time_step * 0.37 + 11.1));
+        finalColor *= 1.0 + (flicker_hash - 0.5) * uniforms->flickering;
+    }
 
     float noise = crt_rand2(in.texture_coordinate) - 0.5;
     finalColor = clamp(finalColor + float3(noise * 0.025), 0.0, 1.0);
