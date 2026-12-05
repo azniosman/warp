@@ -76,7 +76,7 @@ impl Default for CrtEffectsConfig {
         // Loading the active theme's profile is M6; a settings UI is Phase 3.
         Self {
             enabled: false,
-            screen_curvature: 0.2,
+            screen_curvature: 0.0,
             frame_size: 0.1,
             bloom: 0.6,
             rgb_shift: 0.0,
