@@ -139,6 +139,9 @@ fn crt_effects_from_settings(crt_settings: &CRTSettings) -> warpui::rendering::C
     crt_effects.rgb_shift = *crt_settings.crt_rgb_shift;
     crt_effects.screen_curvature = *crt_settings.crt_screen_curvature;
     crt_effects.rasterization_mode = crt_settings.crt_rasterization_mode.as_u32();
+    crt_effects.flickering = *crt_settings.crt_flickering;
+    crt_effects.static_noise = *crt_settings.crt_static_noise;
+    crt_effects.glowing_line = *crt_settings.crt_glowing_line;
     crt_effects
 }
 
