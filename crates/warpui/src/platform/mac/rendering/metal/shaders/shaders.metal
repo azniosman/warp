@@ -385,6 +385,35 @@ glyph_vertex_shader(
     return out;
 }
 
+struct CrtFragmentData
+{
+    float4 position [[position]];
+    float2 texture_coordinate;
+};
+
+vertex CrtFragmentData
+crt_vertex_shader(
+    uint vertex_id [[vertex_id]],
+    constant float2 *vertices [[buffer(0)]])
+{
+    float2 uv = vertices[vertex_id];
+
+    CrtFragmentData out;
+    out.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    out.texture_coordinate = uv;
+    return out;
+}
+
+fragment float4 crt_fragment_shader(
+    CrtFragmentData in [[stage_in]],
+    texture2d<half> color_texture [[ texture(0) ]])
+{
+    constexpr sampler texture_sampler (mag_filter::nearest,
+                                       min_filter::nearest);
+
+    return float4(color_texture.sample(texture_sampler, in.texture_coordinate));
+}
+
 fragment float4 glyph_fragment_shader(
     GlyphFragmentData in [[stage_in]],
     texture2d<half> color_texture [[ texture(0) ]]

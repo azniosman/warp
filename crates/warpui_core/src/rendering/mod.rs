@@ -49,6 +49,13 @@ pub struct GlyphConfig {
     pub use_thin_strokes: ThinStrokes,
 }
 
+/// Options for configuring the CRT post-processing pass (Gapoterm port).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrtEffectsConfig {
+    /// Whether the scene is rendered through the CRT post-processing pass.
+    pub enabled: bool,
+}
+
 /// Power preference for GPU for rendering.
 ///
 /// Relevant for machines with multiple GPUs (typically a discrete high-performance GPU and an
@@ -73,6 +80,9 @@ pub struct Config {
     pub gpu_power_preference: GPUPowerPreference,
 
     pub backend_preference: Option<GraphicsBackend>,
+
+    /// Configuration options relating to the CRT post-processing pass.
+    pub crt_effects: CrtEffectsConfig,
 }
 
 #[derive(Clone, Debug, Default)]

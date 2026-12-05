@@ -199,6 +199,8 @@ pub fn init(
             GPUPowerPreference::default()
         };
         config.backend_preference = backend_preference;
+        config.crt_effects.enabled =
+            matches!(std::env::var("WARP_CRT_EFFECTS").as_deref(), Ok("1"));
     });
 
     ctx.subscribe_to_model(&FontSettings::handle(ctx), |font_settings, event, ctx| {

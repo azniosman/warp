@@ -16,7 +16,7 @@ use objc2_metal::{
     MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
     MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStoreAction,
-    MTLTexture, MTLTextureDescriptor, MTLViewport,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 use objc2_quartz_core::CAMetalDrawable;
 use pathfinder_color::{ColorF, ColorU};
@@ -42,7 +42,7 @@ static WRITE_LIB_TO_FILE: Once = Once::new();
 struct RenderPass<'a> {
     drawable: &'a ProtocolObject<dyn CAMetalDrawable>,
     buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-    encoder: Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
+    encoder: Option<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>>,
     encoding_finished: bool,
 }
 
@@ -60,9 +60,97 @@ impl<'a> RenderPass<'a> {
         Self {
             drawable,
             buffer,
-            encoder,
+            encoder: Some(encoder),
             encoding_finished: false,
         }
+    }
+
+    /// Creates a pass whose first encoder renders into `texture` instead of
+    /// the drawable, so a post-processing pass can sample the result before
+    /// presentation (see `encode_crt_passthrough`).
+    fn new_with_texture(
+        command_queue: &ProtocolObject<dyn MTLCommandQueue>,
+        drawable: &'a ProtocolObject<dyn CAMetalDrawable>,
+        texture: &ProtocolObject<dyn MTLTexture>,
+    ) -> Self {
+        let buffer = command_queue
+            .commandBuffer()
+            .expect("command queue should always vend a command buffer");
+        let encoder = buffer
+            .renderCommandEncoderWithDescriptor(&Self::create_descriptor_for_texture(texture))
+            .expect("command buffer should always vend a render command encoder");
+        Self {
+            drawable,
+            buffer,
+            encoder: Some(encoder),
+            encoding_finished: false,
+        }
+    }
+
+    fn encoder(&self) -> &ProtocolObject<dyn MTLRenderCommandEncoder> {
+        self.encoder
+            .as_ref()
+            .expect("render pass encoder is only taken after encoding is finished")
+    }
+
+    fn end_encoding(&mut self) {
+        if !self.encoding_finished {
+            if let Some(encoder) = self.encoder.take() {
+                encoder.endEncoding();
+            }
+            self.encoding_finished = true;
+        }
+    }
+
+    /// Ends the scene encoder and encodes a fullscreen-quad pass that samples
+    /// `source_texture` into the drawable, replacing the current encoder.
+    fn encode_crt_passthrough(
+        &mut self,
+        pipeline_state: &ProtocolObject<dyn MTLRenderPipelineState>,
+        quad_vertices: &ProtocolObject<dyn MTLBuffer>,
+        quad_indices: &ProtocolObject<dyn MTLBuffer>,
+        source_texture: &ProtocolObject<dyn MTLTexture>,
+        drawable_size: Vector2F,
+    ) {
+        self.end_encoding();
+
+        let encoder = self
+            .buffer
+            .renderCommandEncoderWithDescriptor(&Self::create_descriptor(self.drawable))
+            .expect("command buffer should always vend a render command encoder");
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: drawable_size.x() as f64,
+            height: drawable_size.y() as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+        encoder.setScissorRect(MTLScissorRect {
+            x: 0_usize,
+            y: 0_usize,
+            width: drawable_size.x() as usize,
+            height: drawable_size.y() as usize,
+        });
+        encoder.setRenderPipelineState(pipeline_state);
+        // SAFETY: the bound buffers, texture, and index buffer outlive this
+        // encoded draw call, and the bound indices match the CRT shader's
+        // buffer/texture bindings (vertices at 0, source texture at 0).
+        unsafe {
+            encoder.setVertexBuffer_offset_atIndex(Some(quad_vertices), 0, 0);
+            encoder.setFragmentTexture_atIndex(Some(source_texture), 0);
+            encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                MTLPrimitiveType::Triangle,
+                6,
+                MTLIndexType::UInt16,
+                quad_indices,
+                0,
+                1,
+            );
+        }
+
+        self.encoder = Some(encoder);
+        self.encoding_finished = false;
     }
 
     /// Finishes a render pass with optional frame capture.
@@ -77,8 +165,7 @@ impl<'a> RenderPass<'a> {
         should_capture: bool,
         presents_with_transaction: bool,
     ) -> Option<CapturedFrame> {
-        self.encoder.endEncoding();
-        self.encoding_finished = true;
+        self.end_encoding();
 
         // If we're able to do asynchronous presentation, do so - it allows us to avoid
         // blocking on the GPU for the duration of the frame.
@@ -108,11 +195,18 @@ impl<'a> RenderPass<'a> {
     fn create_descriptor(
         drawable: &ProtocolObject<dyn CAMetalDrawable>,
     ) -> Retained<MTLRenderPassDescriptor> {
+        Self::create_descriptor_for_texture(&drawable.texture())
+    }
+
+    /// Creates a descriptor for a pass that renders into the provided texture.
+    fn create_descriptor_for_texture(
+        texture: &ProtocolObject<dyn MTLTexture>,
+    ) -> Retained<MTLRenderPassDescriptor> {
         let descriptor = MTLRenderPassDescriptor::new();
 
-        // SAFETY: index 0 is always a valid color attachment slot for a CAMetalLayer's drawable.
+        // SAFETY: index 0 is always a valid color attachment slot for a render target.
         let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
-        color_attachment.setTexture(Some(&drawable.texture()));
+        color_attachment.setTexture(Some(texture));
         color_attachment.setLoadAction(MTLLoadAction::Clear);
         color_attachment.setStoreAction(MTLStoreAction::Store);
         color_attachment.setClearColor(MTLClearColor {
@@ -130,9 +224,7 @@ impl Drop for RenderPass<'_> {
     fn drop(&mut self) {
         // Make sure that `end_encoding()` is called, even if a panic occurs
         // during rendering.
-        if !self.encoding_finished {
-            self.encoder.endEncoding();
-        }
+        self.end_encoding();
     }
 }
 
@@ -141,6 +233,10 @@ struct Resources {
     draw_rects_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     draw_images_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     draw_glyphs_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    crt_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Intermediate render target for the CRT pass, with its (width, height)
+    /// in physical pixels. Recreated lazily when the drawable size changes.
+    crt_texture: Option<(Retained<ProtocolObject<dyn MTLTexture>>, usize, usize)>,
     quad_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
     quad_indices: Retained<ProtocolObject<dyn MTLBuffer>>,
     glyph_cache: GlyphCache<Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -152,6 +248,7 @@ struct Resources {
 pub struct Renderer {
     resources: Resources,
     command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    color_pixel_format: MTLPixelFormat,
 }
 
 impl Renderer {
@@ -188,6 +285,7 @@ impl Renderer {
             color_pixel_format,
             &rect_vertex_shader,
             &rect_fragment_shader,
+            true,
         );
         let draw_rects_pipeline_state = device
             .newRenderPipelineStateWithDescriptor_error(&rect_pipeline)
@@ -201,6 +299,7 @@ impl Renderer {
             color_pixel_format,
             &rect_vertex_shader,
             &image_fragment_shader,
+            true,
         );
         let draw_images_pipeline_state = device
             .newRenderPipelineStateWithDescriptor_error(&image_pipeline)
@@ -217,9 +316,30 @@ impl Renderer {
             color_pixel_format,
             &glyph_vertex_shader,
             &glyph_fragment_shader,
+            true,
         );
         let draw_glyphs_pipeline_state = device
             .newRenderPipelineStateWithDescriptor_error(&glyph_pipeline)
+            .unwrap();
+
+        let crt_vertex_shader = library
+            .newFunctionWithName(&NSString::from_str("crt_vertex_shader"))
+            .unwrap();
+        let crt_fragment_shader = library
+            .newFunctionWithName(&NSString::from_str("crt_fragment_shader"))
+            .unwrap();
+        // Blending must stay disabled here: the scene texture already holds
+        // the composited (premultiplied) result, so blending the passthrough
+        // quad would apply the scene's alpha a second time.
+        let crt_pipeline = Self::create_pipeline(
+            "CRT passthrough",
+            color_pixel_format,
+            &crt_vertex_shader,
+            &crt_fragment_shader,
+            false,
+        );
+        let crt_pipeline_state = device
+            .newRenderPipelineStateWithDescriptor_error(&crt_pipeline)
             .unwrap();
 
         let quad_vertices = new_metal_buffer(
@@ -246,6 +366,8 @@ impl Renderer {
                 draw_rects_pipeline_state,
                 draw_images_pipeline_state,
                 draw_glyphs_pipeline_state,
+                crt_pipeline_state,
+                crt_texture: None,
                 quad_vertices,
                 quad_indices,
                 glyph_cache,
@@ -254,6 +376,7 @@ impl Renderer {
             command_queue: device
                 .newCommandQueue()
                 .expect("device should always vend a command queue"),
+            color_pixel_format,
         }
     }
 
@@ -262,6 +385,7 @@ impl Renderer {
         color_pixel_format: MTLPixelFormat,
         vertex_shader: &ProtocolObject<dyn MTLFunction>,
         fragment_shader: &ProtocolObject<dyn MTLFunction>,
+        blending_enabled: bool,
     ) -> Retained<MTLRenderPipelineDescriptor> {
         let pipeline = MTLRenderPipelineDescriptor::new();
         pipeline.setLabel(Some(&NSString::from_str(label)));
@@ -271,7 +395,7 @@ impl Renderer {
         // SAFETY: index 0 is always a valid color attachment slot for a render pipeline.
         let attachment = unsafe { pipeline.colorAttachments().objectAtIndexedSubscript(0) };
         attachment.setPixelFormat(color_pixel_format);
-        attachment.setBlendingEnabled(true);
+        attachment.setBlendingEnabled(blending_enabled);
         attachment.setRgbBlendOperation(MTLBlendOperation::Add);
         attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
         attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
@@ -280,6 +404,38 @@ impl Renderer {
         attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
 
         pipeline
+    }
+
+    /// Returns the intermediate CRT render target, (re)creating it when the
+    /// drawable size (in physical pixels) has changed.
+    fn crt_texture(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        drawable_size: Vector2F,
+    ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let width = drawable_size.x() as usize;
+        let height = drawable_size.y() as usize;
+
+        if let Some((texture, cached_width, cached_height)) = &self.resources.crt_texture {
+            if *cached_width == width && *cached_height == height {
+                return texture.clone();
+            }
+        }
+
+        let texture_descriptor = MTLTextureDescriptor::new();
+        texture_descriptor.setPixelFormat(self.color_pixel_format);
+        texture_descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        // SAFETY: width/height are the drawable's physical size, which is
+        // within Metal's texture limits because the drawable itself is.
+        unsafe {
+            texture_descriptor.setWidth(width);
+            texture_descriptor.setHeight(height);
+        }
+        let texture = device
+            .newTextureWithDescriptor(&texture_descriptor)
+            .expect("device should create a CRT intermediate texture");
+        self.resources.crt_texture = Some((texture.clone(), width, height));
+        texture
     }
 
     fn render(
@@ -293,9 +449,35 @@ impl Renderer {
             .glyph_cache
             .update_config(&scene.rendering_config().glyphs);
 
-        let render_pass = RenderPass::new(&self.command_queue, ctx.drawable);
+        let crt_enabled = scene.rendering_config().crt_effects.enabled
+            && ctx.drawable_size.x() > 0.
+            && ctx.drawable_size.y() > 0.;
 
-        Frame::new(scene, &render_pass.encoder, &mut self.resources, ctx).draw();
+        if !crt_enabled {
+            let render_pass = RenderPass::new(&self.command_queue, ctx.drawable);
+
+            Frame::new(scene, render_pass.encoder(), &mut self.resources, ctx).draw();
+
+            return render_pass.finish_with_capture(
+                ctx.drawable_size,
+                should_capture,
+                presents_with_transaction,
+            );
+        }
+
+        let crt_texture = self.crt_texture(ctx.device, ctx.drawable_size);
+        let mut render_pass =
+            RenderPass::new_with_texture(&self.command_queue, ctx.drawable, &crt_texture);
+
+        Frame::new(scene, render_pass.encoder(), &mut self.resources, ctx).draw();
+
+        render_pass.encode_crt_passthrough(
+            &self.resources.crt_pipeline_state,
+            &self.resources.quad_vertices,
+            &self.resources.quad_indices,
+            &crt_texture,
+            ctx.drawable_size,
+        );
 
         render_pass.finish_with_capture(
             ctx.drawable_size,
