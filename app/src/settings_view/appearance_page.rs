@@ -62,10 +62,11 @@ use crate::settings::{
     CrtBloom, CrtBrightness, CrtEffectsEnabled, CrtFlickering, CrtGlowingLine, CrtRasterization,
     CrtRasterizationMode, CrtRgbShift, CrtScreenCurvature, CrtStaticNoise, CursorBlink,
     CursorBlinkEnabled, CursorDisplayType, DEFAULT_MONOSPACE_FONT_NAME, EnforceMinimumContrast,
-    FocusPaneOnHover, FontSettings, FontSettingsChangedEvent, GPUSettings, InputBoxType,
-    InputModeSettings, InputModeState, InputSettings, InputSettingsChangedEvent, MonospaceFontName,
-    PaneSettings, ShouldDimInactivePanes, ThemeSettings, UseSystemTheme, UseThinStrokes,
-    active_theme_kind, respect_system_theme,
+    FocusPaneOnHover, FontSettings, FontSettingsChangedEvent, GPUSettings, HudLeftPaneEnabled,
+    HudRightPaneEnabled, HudSettings, InputBoxType, InputModeSettings, InputModeState,
+    InputSettings, InputSettingsChangedEvent, MonospaceFontName, PaneSettings,
+    ShouldDimInactivePanes, ThemeSettings, UseSystemTheme, UseThinStrokes, active_theme_kind,
+    respect_system_theme,
 };
 use crate::terminal::block_list_viewport::InputMode;
 use crate::terminal::blockgrid_element::BlockGridElement;
@@ -506,6 +507,8 @@ pub enum AppearancePageAction {
     ToggleToolsPanelConversationHistory,
     SetEnforceMinimumContrast(EnforceMinimumContrast),
     ToggleCrtEffects,
+    ToggleHudLeftPane,
+    ToggleHudRightPane,
     SetCrtBloom(f32),
     CrtBloomSliderDragged(f32),
     SetCrtBrightness(f32),
@@ -643,6 +646,28 @@ impl TypedActionView for AppearanceSettingsPageView {
             ToggleCrtEffects => {
                 CRTSettings::handle(ctx).update(ctx, |crt_settings, ctx| {
                     report_if_error!(crt_settings.crt_effects_enabled.toggle_and_save_value(ctx));
+                });
+                ctx.notify();
+            }
+            ToggleHudLeftPane => {
+                HudSettings::handle(ctx).update(ctx, |hud_settings, ctx| {
+                    report_if_error!(
+                        hud_settings
+                            .hud_left_pane_enabled
+                            .toggle_and_save_value(ctx)
+                    );
+                });
+                // The Appearance page does not subscribe to the HUD settings
+                // group, so notify explicitly to refresh the switch state.
+                ctx.notify();
+            }
+            ToggleHudRightPane => {
+                HudSettings::handle(ctx).update(ctx, |hud_settings, ctx| {
+                    report_if_error!(
+                        hud_settings
+                            .hud_right_pane_enabled
+                            .toggle_and_save_value(ctx)
+                    );
                 });
                 ctx.notify();
             }
@@ -1606,6 +1631,19 @@ impl AppearanceSettingsPageView {
                     Box::new(CrtFlickeringWidget::default()),
                     Box::new(CrtStaticNoiseWidget::default()),
                     Box::new(CrtGlowingLineWidget::default()),
+                ],
+            ));
+        }
+
+        if HudSettings::as_ref(ctx)
+            .hud_left_pane_enabled
+            .is_supported_on_current_platform()
+        {
+            categories.push(Category::new(
+                "HUD Panes",
+                vec![
+                    Box::new(HudLeftPaneWidget::default()),
+                    Box::new(HudRightPaneWidget::default()),
                 ],
             ));
         }
@@ -4861,6 +4899,92 @@ impl SettingsWidget for CrtEffectsEnabledWidget {
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(AppearancePageAction::ToggleCrtEffects);
+                })
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct HudLeftPaneWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for HudLeftPaneWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "hud panes edex system panel left"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<AppearancePageAction>(
+            "Left HUD pane (system)".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                HudLeftPaneEnabled::storage_key(),
+                HudLeftPaneEnabled::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*HudSettings::as_ref(app).hud_left_pane_enabled)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(AppearancePageAction::ToggleHudLeftPane);
+                })
+                .finish(),
+            None,
+        )
+    }
+}
+
+#[derive(Default)]
+struct HudRightPaneWidget {
+    switch_state: SwitchStateHandle,
+}
+
+impl SettingsWidget for HudRightPaneWidget {
+    type View = AppearanceSettingsPageView;
+
+    fn search_terms(&self) -> &str {
+        "hud panes edex network panel right"
+    }
+
+    fn render(
+        &self,
+        view: &Self::View,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        render_body_item::<AppearancePageAction>(
+            "Right HUD pane (network)".into(),
+            None,
+            LocalOnlyIconState::for_setting(
+                HudRightPaneEnabled::storage_key(),
+                HudRightPaneEnabled::sync_to_cloud(),
+                &mut view.local_only_icon_tooltip_states.borrow_mut(),
+                app,
+            ),
+            ToggleState::Enabled,
+            appearance,
+            appearance
+                .ui_builder()
+                .switch(self.switch_state.clone())
+                .check(*HudSettings::as_ref(app).hud_right_pane_enabled)
+                .build()
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(AppearancePageAction::ToggleHudRightPane);
                 })
                 .finish(),
             None,

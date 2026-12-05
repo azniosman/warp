@@ -10,6 +10,10 @@ mod crash_recovery;
 pub(crate) mod feature_intro_modal;
 pub(crate) mod free_ai_removal_modal;
 pub mod global_search;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod hud_left_panel;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod hud_right_panel;
 pub(crate) mod launch_modal;
 pub(crate) mod left_panel;
 pub(crate) mod onboarding;
@@ -351,9 +355,9 @@ use crate::settings::{
     AISettings, AISettingsChangedEvent, AccessibilitySettings, AliasExpansionSettings,
     AppEditorSettings, BlockVisibilitySettings, ChangelogSettings, CodeSettings,
     CodeSettingsChangedEvent, CtrlTabBehavior, CursorBlink, DebugSettings, DefaultSessionMode,
-    FontSettings, GPUSettings, InputModeSettings, InputSettings, MonospaceFontSize, PaneSettings,
-    PrivacySettings, SelectionSettings, Settings, SshSettings, ThemeSettings, active_theme_kind,
-    respect_system_theme,
+    FontSettings, GPUSettings, HudSettings, InputModeSettings, InputSettings, MonospaceFontSize,
+    PaneSettings, PrivacySettings, SelectionSettings, Settings, SshSettings, ThemeSettings,
+    active_theme_kind, respect_system_theme,
 };
 use crate::settings_view::environments_page::EnvironmentsPage;
 use crate::settings_view::handoff_environment_creation_modal::{
@@ -533,6 +537,10 @@ use crate::workspace::view::free_ai_removal_modal::{
     FreeAiRemovalModalVariant,
 };
 use crate::workspace::view::global_search::view::GlobalSearchEntryFocus;
+#[cfg(not(target_family = "wasm"))]
+use crate::workspace::view::hud_left_panel::LeftHudPanelView;
+#[cfg(not(target_family = "wasm"))]
+use crate::workspace::view::hud_right_panel::RightHudPanelView;
 use crate::workspace::view::launch_modal::{LaunchModal, LaunchModalEvent, OzLaunchSlide};
 use crate::workspace::view::left_panel::{
     LeftPanelAction, LeftPanelEvent, LeftPanelView, ToolPanelView,
@@ -1200,6 +1208,12 @@ pub struct Workspace {
     left_panel_view: ViewHandle<LeftPanelView>,
     left_panel_views: Vec<ToolPanelView>,
     right_panel_view: ViewHandle<RightPanelView>,
+    /// eDEX-style HUD columns (Phase 4); workspace-level, toggled by the
+    /// `appearance.hud.*` settings. Desktop only.
+    #[cfg(not(target_family = "wasm"))]
+    hud_left_panel_view: ViewHandle<LeftHudPanelView>,
+    #[cfg(not(target_family = "wasm"))]
+    hud_right_panel_view: ViewHandle<RightHudPanelView>,
     working_directories_model: ModelHandle<pane_group::WorkingDirectoriesModel>,
     agent_management_view: ViewHandle<AgentManagementView>,
     notification_mailbox_view: Option<ViewHandle<NotificationMailboxView>>,
@@ -3144,6 +3158,27 @@ impl Workspace {
             me.handle_right_panel_event(event.clone(), ctx);
         });
 
+        #[cfg(not(target_family = "wasm"))]
+        let hud_left_panel_view = ctx.add_view(LeftHudPanelView::new);
+        #[cfg(not(target_family = "wasm"))]
+        let hud_right_panel_view = ctx.add_view(RightHudPanelView::new);
+
+        // HUD panes show/hide live when their settings change, and the HUD
+        // stats model starts/stops its polling loop in step with them.
+        #[cfg(not(target_family = "wasm"))]
+        ctx.subscribe_to_model(&HudSettings::handle(ctx), |_me, _, _, ctx| {
+            crate::system::HudInfo::handle(ctx).update(ctx, |model, ctx| {
+                model.sync_polling(ctx);
+            });
+            ctx.notify();
+        });
+        // Pick up panes that were already enabled when this workspace was
+        // created (e.g. at launch).
+        #[cfg(not(target_family = "wasm"))]
+        crate::system::HudInfo::handle(ctx).update(ctx, |model, ctx| {
+            model.sync_polling(ctx);
+        });
+
         // Get persisted filters from window snapshot if restoring.
         let agent_management_filters = match workspace_setting {
             NewWorkspaceSource::Restored {
@@ -3547,6 +3582,10 @@ impl Workspace {
             left_panel_view,
             left_panel_views,
             right_panel_view,
+            #[cfg(not(target_family = "wasm"))]
+            hud_left_panel_view,
+            #[cfg(not(target_family = "wasm"))]
+            hud_right_panel_view,
             working_directories_model,
             shown_staging_banner_count: 0,
 
@@ -22955,6 +22994,31 @@ impl Workspace {
         }
     }
 
+    /// Which HUD columns (Phase 4) should be rendered: the per-pane settings,
+    /// subject to the narrow-window guard — if showing the enabled columns
+    /// would leave less than `HUD_MIN_TERMINAL_WIDTH` for the terminal, both
+    /// are hidden.
+    #[cfg(not(target_family = "wasm"))]
+    fn hud_panes_to_show(&self, app: &AppContext) -> (bool, bool) {
+        use crate::workspace::view::hud_left_panel::{HUD_MIN_TERMINAL_WIDTH, HUD_PANE_WIDTH};
+
+        let hud_settings = HudSettings::as_ref(app);
+        let left = *hud_settings.hud_left_pane_enabled;
+        let right = *hud_settings.hud_right_pane_enabled;
+        if !left && !right {
+            return (false, false);
+        }
+        let panes_width = (left as u32 + right as u32) as f32 * HUD_PANE_WIDTH;
+        let window_width = app
+            .window_bounds(&self.window_id)
+            .map(|bounds| bounds.width())
+            .unwrap_or(f32::INFINITY);
+        if window_width - panes_width < HUD_MIN_TERMINAL_WIDTH {
+            return (false, false);
+        }
+        (left, right)
+    }
+
     fn render_panels(
         &self,
         app: &AppContext,
@@ -22963,6 +23027,21 @@ impl Workspace {
     ) -> Box<dyn Element> {
         let mut panels_view = Flex::row();
         let mut prev_panel_added = false;
+
+        // eDEX-style HUD columns (Phase 4) are the outermost children of the
+        // row: the left column comes before everything else, the right column
+        // after everything else (added at the end of this function).
+        #[cfg(not(target_family = "wasm"))]
+        let (hud_left_to_show, hud_right_to_show) = self.hud_panes_to_show(app);
+        #[cfg(not(target_family = "wasm"))]
+        if hud_left_to_show {
+            Self::add_panel_with_separator(
+                &mut panels_view,
+                &mut prev_panel_added,
+                Some(ChildView::new(&self.hud_left_panel_view).finish()),
+                app,
+            );
+        }
 
         // Config-driven vertical-tabs-era panels (left side).
         // Hidden for simplified WASM views (notebooks, shared sessions, etc.)
@@ -23082,6 +23161,17 @@ impl Workspace {
             if let Some(right_panel_content) = right_panel_content {
                 panels_view = panels_view.with_child(right_panel_content);
             }
+        }
+
+        // Right HUD column (Phase 4): the outermost right child of the row.
+        #[cfg(not(target_family = "wasm"))]
+        if hud_right_to_show {
+            Self::add_panel_with_separator(
+                &mut panels_view,
+                &mut prev_panel_added,
+                Some(ChildView::new(&self.hud_right_panel_view).finish()),
+                app,
+            );
         }
 
         panels_view.finish()
