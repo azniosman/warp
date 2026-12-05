@@ -1389,11 +1389,8 @@ mod shader {
                 rgb_shift: config.rgb_shift * (4. / logical_width) * 0.75,
                 bloom: config.bloom * 2.5,
                 screen_brightness: 0.5 + config.brightness,
-                virtual_resolution: Vector2F::new(
-                    drawable_size.x() / cell_px_x,
-                    drawable_size.y() / cell_px_y,
-                )
-                .0,
+                virtual_resolution_x: drawable_size.x() / cell_px_x,
+                virtual_resolution_y: drawable_size.y() / cell_px_y,
                 rasterization_mode: config.rasterization_mode,
                 rasterization_intensity: smoothstep(2., 4., cell_px_y),
             }

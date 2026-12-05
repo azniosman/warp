@@ -539,7 +539,8 @@ fragment float4 crt_fragment_shader(
     // pass rasterizes the text colour and bloom is added afterwards
     // by the static pass (scene -> rasterize -> bloom).
     txt_color = crt_apply_rasterization(curvatureCoords, txt_color,
-                                        uniforms->virtual_resolution,
+                                        float2(uniforms->virtual_resolution_x,
+                                               uniforms->virtual_resolution_y),
                                         uniforms->rasterization_intensity,
                                         uniforms->rasterization_mode);
 
