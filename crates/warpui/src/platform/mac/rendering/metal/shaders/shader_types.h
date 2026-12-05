@@ -54,7 +54,7 @@ typedef struct {
   float screen_brightness;
   float virtual_resolution_x;
   float virtual_resolution_y;
-  uint rasterization_mode;
+  unsigned int rasterization_mode;
   float rasterization_intensity;
 } PerCrtUniforms;
 
