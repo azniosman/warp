@@ -1350,6 +1350,12 @@ mod shader {
         }
     }
 
+    /// GLSL-style smoothstep, for the rasterization intensity below.
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+
     impl PerCrtUniforms {
         /// Derives the effective shader values from a profile's raw values,
         /// replicating the scaling gapoterm applies in ShaderTerminal.qml:
@@ -1357,6 +1363,11 @@ mod shader {
         /// x normalizedWindowScale (1024 / mean logical window dimension);
         /// bloom x2.5; brightness mapped onto [0.5, 1.5]; RGB shift in UV
         /// units via (4 / logical width) x totalFontScaling (0.75 default).
+        /// Rasterization (M3): the virtual resolution is the drawable size
+        /// in units of terminal cells, so the raster mask cycles once per
+        /// cell exactly as with gapoterm's grid-sized virtualResolution;
+        /// the intensity is gapoterm's smoothstep(2, 4, screenDensity)
+        /// with the cell height in device pixels as the density.
         pub fn from_config(
             config: &warpui_core::rendering::CrtEffectsConfig,
             drawable_size: PathfinderVector2F,
@@ -1367,12 +1378,24 @@ mod shader {
             let logical_height = drawable_size.y() / scale;
             let normalized_window_scale =
                 1024. / (0.5 * logical_width + 0.5 * logical_height);
+            let cell_px_y = config.cell_height_px * scale;
+            // Approximation: a monospace advance is roughly half the
+            // line height (advance ~0.6em, line height ~1.2em). True
+            // grid dimensions arrive with the M6 plumbing.
+            let cell_px_x = cell_px_y * 0.5;
             Self {
                 screen_curvature: config.screen_curvature * 0.6 * normalized_window_scale,
                 frame_size: config.frame_size * 0.05 * normalized_window_scale,
                 rgb_shift: config.rgb_shift * (4. / logical_width) * 0.75,
                 bloom: config.bloom * 2.5,
                 screen_brightness: 0.5 + config.brightness,
+                virtual_resolution: Vector2F::new(
+                    drawable_size.x() / cell_px_x,
+                    drawable_size.y() / cell_px_y,
+                )
+                .0,
+                rasterization_mode: config.rasterization_mode,
+                rasterization_intensity: smoothstep(2., 4., cell_px_y),
             }
         }
     }

@@ -445,9 +445,67 @@ float2 crt_distort_coordinates(float2 coords, float frame_size, float screen_cur
     return (paddedCoords + cc * (1.0 + dist) * dist);
 }
 
+// Port of gapoterm's applyRasterization() from terminal_dynamic.frag
+// (M3). Gapoterm selects the mode with a compile-time define; here it
+// is a runtime uniform so the mode can change without recompiling.
+// Modes: 0 = none, 1 = scanline, 2 = pixel, 3 = subpixel, 4 = modern
+// (gapoterm's shader treats 4 exactly like 0). screenCoords are the
+// curvature-warped coords, as in gapoterm's main().
+float3 crt_apply_rasterization(float2 screenCoords, float3 texel, float2 virtualRes,
+                               float intensity, uint mode)
+{
+    if (mode == 0 || mode == 4 || intensity <= 0.0) {
+        return texel;
+    }
+
+    const float RASTER_INTENSITY = 0.30;
+    const float BRIGHTBOOST = 0.30;
+
+    if (mode == 1) {
+        float3 pixelHigh = ((1.0 + BRIGHTBOOST) - (0.2 * texel)) * texel;
+        float3 pixelLow  = ((1.0 - RASTER_INTENSITY) + (0.1 * texel)) * texel;
+
+        float2 coords = fract(screenCoords * virtualRes) * 2.0 - float2(1.0);
+        float mask = 1.0 - abs(coords.y);
+
+        float3 rasterizationColor = mix(pixelLow, pixelHigh, mask);
+        return mix(texel, rasterizationColor, intensity);
+    } else if (mode == 2) {
+        float3 pixelHigh = ((1.0 + BRIGHTBOOST) - (0.2 * texel)) * texel;
+        float3 pixelLow  = ((1.0 - RASTER_INTENSITY) + (0.1 * texel)) * texel;
+
+        float2 coords = fract(screenCoords * virtualRes) * 2.0 - float2(1.0);
+        coords = coords * coords;
+        float mask = 1.0 - coords.x - coords.y;
+
+        float3 rasterizationColor = mix(pixelLow, pixelHigh, mask);
+        return mix(texel, rasterizationColor, intensity);
+    } else if (mode == 3) {
+        const float SUBPIXELS = 3.0;
+        float3 offsets = float3(3.141592654) * float3(0.5, 0.5 - 2.0 / 3.0, 0.5 - 4.0 / 3.0);
+
+        float2 omega = float2(3.141592654) * float2(2.0) * virtualRes;
+        float2 angle = screenCoords * omega;
+        float3 xfactors = (SUBPIXELS + sin(angle.x + offsets)) / (SUBPIXELS + 1.0);
+
+        float3 result = texel * xfactors;
+        float3 pixelHigh = ((1.0 + BRIGHTBOOST) - (0.2 * result)) * result;
+        float3 pixelLow  = ((1.0 - RASTER_INTENSITY) + (0.1 * result)) * result;
+
+        float2 coords = fract(screenCoords * virtualRes) * 2.0 - float2(1.0);
+        float mask = 1.0 - abs(coords.y);
+
+        float3 rasterizationColor = mix(pixelLow, pixelHigh, mask);
+        return mix(texel, rasterizationColor, intensity);
+    }
+
+    return texel;
+}
+
 // Port of gapoterm's terminal_static.frag (M1 subset: curvature, RGB shift,
-// bloom, brightness, hash dither; frame shine is M2). Uniform values arrive
-// pre-scaled by the renderer (see PerCrtUniforms construction in Rust).
+// bloom, brightness, hash dither; frame shine is M2) plus the rasterization
+// from terminal_dynamic.frag (M3, crt_apply_rasterization above). Uniform
+// values arrive pre-scaled by the renderer (see PerCrtUniforms in Rust).
 fragment float4 crt_fragment_shader(
     CrtFragmentData in [[stage_in]],
     texture2d<half> color_texture [[ texture(0) ]],
@@ -475,6 +533,15 @@ fragment float4 crt_fragment_shader(
     txt_color.r = leftColor.r * 0.10 + rightColor.r * 0.30 + txt_color.r * 0.60;
     txt_color.g = leftColor.g * 0.20 + rightColor.g * 0.20 + txt_color.g * 0.60;
     txt_color.b = leftColor.b * 0.30 + rightColor.b * 0.10 + txt_color.b * 0.60;
+
+    // Rasterization (M3), applied to the scene colour before bloom is
+    // composited — the same ordering as gapoterm, where the dynamic
+    // pass rasterizes the text colour and bloom is added afterwards
+    // by the static pass (scene -> rasterize -> bloom).
+    txt_color = crt_apply_rasterization(curvatureCoords, txt_color,
+                                        uniforms->virtual_resolution,
+                                        uniforms->rasterization_intensity,
+                                        uniforms->rasterization_mode);
 
     float3 finalColor = txt_color * shownDraw;
 
