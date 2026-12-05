@@ -404,14 +404,96 @@ crt_vertex_shader(
     return out;
 }
 
-fragment float4 crt_fragment_shader(
+// Wide-stride tent blur producing the half-resolution bloom source.
+// Gapoterm uses a Qt FastBlur (radius 16-64) over a half-res copy; a single
+// 3x3 binomial pass with a 4-texel stride is the M1 approximation.
+fragment float4 crt_blur_fragment_shader(
     CrtFragmentData in [[stage_in]],
     texture2d<half> color_texture [[ texture(0) ]])
 {
-    constexpr sampler texture_sampler (mag_filter::nearest,
-                                       min_filter::nearest);
+    constexpr sampler texture_sampler (mag_filter::linear,
+                                       min_filter::linear);
 
-    return float4(color_texture.sample(texture_sampler, in.texture_coordinate));
+    float2 texel = float2(1.0 / float(color_texture.get_width()),
+                          1.0 / float(color_texture.get_height()));
+    float2 uv = in.texture_coordinate;
+    float stride = 4.0;
+
+    float4 color = float4(0.0);
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(-stride, -stride))) * 1.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(0.0, -stride))) * 2.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(stride, -stride))) * 1.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(-stride, 0.0))) * 2.0;
+    color += float4(color_texture.sample(texture_sampler, uv)) * 4.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(stride, 0.0))) * 2.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(-stride, stride))) * 1.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(0.0, stride))) * 2.0;
+    color += float4(color_texture.sample(texture_sampler, uv + texel * float2(stride, stride))) * 1.0;
+
+    return color / 16.0;
+}
+
+float crt_min2(float2 v) { return min(v.x, v.y); }
+float crt_max2(float2 v) { return max(v.x, v.y); }
+float crt_rand2(float2 v) { return fract(sin(dot(v, float2(12.9898, 78.233))) * 43758.5453); }
+
+float2 crt_distort_coordinates(float2 coords, float frame_size, float screen_curvature)
+{
+    float2 paddedCoords = coords * (float2(1.0) + frame_size * 2.0) - frame_size;
+    float2 cc = (paddedCoords - float2(0.5));
+    float dist = dot(cc, cc) * screen_curvature;
+    return (paddedCoords + cc * (1.0 + dist) * dist);
+}
+
+// Port of gapoterm's terminal_static.frag (M1 subset: curvature, RGB shift,
+// bloom, brightness, hash dither; frame shine is M2). Uniform values arrive
+// pre-scaled by the renderer (see PerCrtUniforms construction in Rust).
+fragment float4 crt_fragment_shader(
+    CrtFragmentData in [[stage_in]],
+    texture2d<half> color_texture [[ texture(0) ]],
+    texture2d<half> bloom_texture [[ texture(1) ]],
+    constant PerCrtUniforms *uniforms [[ buffer(0) ]])
+{
+    constexpr sampler texture_sampler (mag_filter::linear,
+                                       min_filter::linear);
+
+    float2 curvatureCoords = crt_distort_coordinates(in.texture_coordinate,
+                                                     uniforms->frame_size,
+                                                     uniforms->screen_curvature);
+    float shownDraw = crt_max2(step(float2(0.0), curvatureCoords) - step(float2(1.0), curvatureCoords));
+    float isScreen = crt_min2(step(float2(0.0), curvatureCoords) - step(float2(1.0), curvatureCoords));
+    float2 txt_coords = curvatureCoords * (-1.0 + 2.0 * step(float2(0.0), curvatureCoords)
+                                           - 2.0 * step(float2(1.0), curvatureCoords));
+
+    float4 txt_sample = float4(color_texture.sample(texture_sampler, txt_coords));
+    float3 txt_color = txt_sample.rgb;
+
+    // RGB shift: 3-tap recombination, weights verbatim from the GLSL.
+    float2 displacement = float2(uniforms->rgb_shift, 0.0);
+    float3 rightColor = float4(color_texture.sample(texture_sampler, txt_coords + displacement)).rgb;
+    float3 leftColor = float4(color_texture.sample(texture_sampler, txt_coords - displacement)).rgb;
+    txt_color.r = leftColor.r * 0.10 + rightColor.r * 0.30 + txt_color.r * 0.60;
+    txt_color.g = leftColor.g * 0.20 + rightColor.g * 0.20 + txt_color.g * 0.60;
+    txt_color.b = leftColor.b * 0.30 + rightColor.b * 0.10 + txt_color.b * 0.60;
+
+    float3 finalColor = txt_color * shownDraw;
+
+    // Bloom. Gapoterm multiplies by the bloom texture's alpha (near 1 over
+    // the opaque terminal); Warp's scene alpha varies with window chrome,
+    // so the alpha factor is treated as 1 here.
+    float3 bloomColor = float4(bloom_texture.sample(texture_sampler, txt_coords)).rgb;
+    float3 bloomOnScreen = bloomColor * isScreen;
+    finalColor += clamp(bloomOnScreen * uniforms->bloom, 0.0, 0.5);
+    finalColor /= (1.0 + max(uniforms->bloom, 0.0));
+
+    finalColor *= uniforms->screen_brightness;
+
+    float noise = crt_rand2(in.texture_coordinate) - 0.5;
+    finalColor = clamp(finalColor + float3(noise * 0.025), 0.0, 1.0);
+
+    // Preserve the scene's alpha so translucent windows stay translucent;
+    // gapoterm itself is always opaque (its GLSL returns qt_Opacity = 1).
+    return float4(finalColor, txt_sample.a);
 }
 
 fragment float4 glyph_fragment_shader(

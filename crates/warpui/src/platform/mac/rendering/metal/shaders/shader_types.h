@@ -36,6 +36,17 @@ typedef struct {
   vector_float2 gap_lengths;
 } PerRectUniforms;
 
+// Uniforms for the CRT post-processing pass (Gapoterm port, M1 static
+// effects). Field order mirrors gapoterm's terminal_static.frag ubuf,
+// minus the Qt-supplied qt_Matrix/qt_Opacity.
+typedef struct {
+  float screen_curvature;
+  float frame_size;
+  float rgb_shift;
+  float bloom;
+  float screen_brightness;
+} PerCrtUniforms;
+
 typedef struct {
   vector_float2 origin;
   vector_float2 size;

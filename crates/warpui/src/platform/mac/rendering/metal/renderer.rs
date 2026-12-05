@@ -67,7 +67,7 @@ impl<'a> RenderPass<'a> {
 
     /// Creates a pass whose first encoder renders into `texture` instead of
     /// the drawable, so a post-processing pass can sample the result before
-    /// presentation (see `encode_crt_passthrough`).
+    /// presentation (see `encode_crt_composite`).
     fn new_with_texture(
         command_queue: &ProtocolObject<dyn MTLCommandQueue>,
         drawable: &'a ProtocolObject<dyn CAMetalDrawable>,
@@ -102,42 +102,76 @@ impl<'a> RenderPass<'a> {
         }
     }
 
-    /// Ends the scene encoder and encodes a fullscreen-quad pass that samples
-    /// `source_texture` into the drawable, replacing the current encoder.
-    fn encode_crt_passthrough(
+    /// Ends the current encoder and encodes a fullscreen-quad pass into
+    /// `target_texture` (or the drawable when `target_texture` is `None`),
+    /// replacing the current encoder. Shared by the CRT bloom-blur and
+    /// composite passes.
+    fn encode_crt_fullscreen_pass(
         &mut self,
         pipeline_state: &ProtocolObject<dyn MTLRenderPipelineState>,
         quad_vertices: &ProtocolObject<dyn MTLBuffer>,
         quad_indices: &ProtocolObject<dyn MTLBuffer>,
-        source_texture: &ProtocolObject<dyn MTLTexture>,
-        drawable_size: Vector2F,
-    ) {
+        target_texture: Option<&ProtocolObject<dyn MTLTexture>>,
+        target_size: Vector2F,
+    ) -> &ProtocolObject<dyn MTLRenderCommandEncoder> {
         self.end_encoding();
 
+        let descriptor = match target_texture {
+            Some(texture) => Self::create_descriptor_for_texture(texture),
+            None => Self::create_descriptor(self.drawable),
+        };
         let encoder = self
             .buffer
-            .renderCommandEncoderWithDescriptor(&Self::create_descriptor(self.drawable))
+            .renderCommandEncoderWithDescriptor(&descriptor)
             .expect("command buffer should always vend a render command encoder");
         encoder.setViewport(MTLViewport {
             originX: 0.0,
             originY: 0.0,
-            width: drawable_size.x() as f64,
-            height: drawable_size.y() as f64,
+            width: target_size.x() as f64,
+            height: target_size.y() as f64,
             znear: 0.0,
             zfar: 1.0,
         });
         encoder.setScissorRect(MTLScissorRect {
             x: 0_usize,
             y: 0_usize,
-            width: drawable_size.x() as usize,
-            height: drawable_size.y() as usize,
+            width: target_size.x() as usize,
+            height: target_size.y() as usize,
         });
         encoder.setRenderPipelineState(pipeline_state);
-        // SAFETY: the bound buffers, texture, and index buffer outlive this
-        // encoded draw call, and the bound indices match the CRT shader's
-        // buffer/texture bindings (vertices at 0, source texture at 0).
+        // SAFETY: the bound buffers outlive this encoded draw call, and the
+        // vertex buffer index matches the CRT vertex shader's binding.
         unsafe {
             encoder.setVertexBuffer_offset_atIndex(Some(quad_vertices), 0, 0);
+        }
+
+        self.encoder = Some(encoder);
+        self.encoding_finished = false;
+        self.encoder()
+    }
+
+    /// Encodes the bloom blur pass: samples the scene texture into the
+    /// half-resolution bloom texture.
+    fn encode_crt_blur(
+        &mut self,
+        pipeline_state: &ProtocolObject<dyn MTLRenderPipelineState>,
+        quad_vertices: &ProtocolObject<dyn MTLBuffer>,
+        quad_indices: &ProtocolObject<dyn MTLBuffer>,
+        source_texture: &ProtocolObject<dyn MTLTexture>,
+        bloom_texture: &ProtocolObject<dyn MTLTexture>,
+        bloom_size: Vector2F,
+    ) {
+        let encoder = self.encode_crt_fullscreen_pass(
+            pipeline_state,
+            quad_vertices,
+            quad_indices,
+            Some(bloom_texture),
+            bloom_size,
+        );
+        // SAFETY: the bound texture and index buffer outlive this encoded
+        // draw call, and the indices match the blur shader's bindings
+        // (source texture at 0).
+        unsafe {
             encoder.setFragmentTexture_atIndex(Some(source_texture), 0);
             encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
                 MTLPrimitiveType::Triangle,
@@ -148,9 +182,48 @@ impl<'a> RenderPass<'a> {
                 1,
             );
         }
+    }
 
-        self.encoder = Some(encoder);
-        self.encoding_finished = false;
+    /// Encodes the CRT composite pass into the drawable: the static-effects
+    /// shader (curvature, RGB shift, bloom, brightness, dither) sampling the
+    /// scene texture and the bloom texture.
+    fn encode_crt_composite(
+        &mut self,
+        pipeline_state: &ProtocolObject<dyn MTLRenderPipelineState>,
+        quad_vertices: &ProtocolObject<dyn MTLBuffer>,
+        quad_indices: &ProtocolObject<dyn MTLBuffer>,
+        source_texture: &ProtocolObject<dyn MTLTexture>,
+        bloom_texture: &ProtocolObject<dyn MTLTexture>,
+        uniforms: &shader::PerCrtUniforms,
+        drawable_size: Vector2F,
+    ) {
+        let encoder = self.encode_crt_fullscreen_pass(
+            pipeline_state,
+            quad_vertices,
+            quad_indices,
+            None,
+            drawable_size,
+        );
+        let uniforms_ptr = NonNull::from(uniforms).cast::<c_void>();
+        let uniforms_len = mem::size_of::<shader::PerCrtUniforms>();
+        // SAFETY: the bound textures, index buffer, and `uniforms` value
+        // outlive this encoded draw call, and the bound indices match the
+        // composite shader's bindings (vertices at 0; source texture at 0,
+        // bloom texture at 1, uniforms at fragment buffer 0).
+        unsafe {
+            encoder.setFragmentTexture_atIndex(Some(source_texture), 0);
+            encoder.setFragmentTexture_atIndex(Some(bloom_texture), 1);
+            encoder
+                .setFragmentBytes_length_atIndex(uniforms_ptr, uniforms_len, 0);
+            encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                MTLPrimitiveType::Triangle,
+                6,
+                MTLIndexType::UInt16,
+                quad_indices,
+                0,
+                1,
+            );
+        }
     }
 
     /// Finishes a render pass with optional frame capture.
@@ -234,9 +307,13 @@ struct Resources {
     draw_images_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     draw_glyphs_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     crt_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    crt_blur_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// Intermediate render target for the CRT pass, with its (width, height)
     /// in physical pixels. Recreated lazily when the drawable size changes.
     crt_texture: Option<(Retained<ProtocolObject<dyn MTLTexture>>, usize, usize)>,
+    /// Half-resolution blurred copy of the scene texture, used as the bloom
+    /// source by the CRT composite pass. Same lazy lifecycle as crt_texture.
+    crt_bloom_texture: Option<(Retained<ProtocolObject<dyn MTLTexture>>, usize, usize)>,
     quad_vertices: Retained<ProtocolObject<dyn MTLBuffer>>,
     quad_indices: Retained<ProtocolObject<dyn MTLBuffer>>,
     glyph_cache: GlyphCache<Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -329,10 +406,10 @@ impl Renderer {
             .newFunctionWithName(&NSString::from_str("crt_fragment_shader"))
             .unwrap();
         // Blending must stay disabled here: the scene texture already holds
-        // the composited (premultiplied) result, so blending the passthrough
+        // the composited (premultiplied) result, so blending the composite
         // quad would apply the scene's alpha a second time.
         let crt_pipeline = Self::create_pipeline(
-            "CRT passthrough",
+            "CRT composite",
             color_pixel_format,
             &crt_vertex_shader,
             &crt_fragment_shader,
@@ -340,6 +417,20 @@ impl Renderer {
         );
         let crt_pipeline_state = device
             .newRenderPipelineStateWithDescriptor_error(&crt_pipeline)
+            .unwrap();
+
+        let crt_blur_fragment_shader = library
+            .newFunctionWithName(&NSString::from_str("crt_blur_fragment_shader"))
+            .unwrap();
+        let crt_blur_pipeline = Self::create_pipeline(
+            "CRT bloom blur",
+            color_pixel_format,
+            &crt_vertex_shader,
+            &crt_blur_fragment_shader,
+            false,
+        );
+        let crt_blur_pipeline_state = device
+            .newRenderPipelineStateWithDescriptor_error(&crt_blur_pipeline)
             .unwrap();
 
         let quad_vertices = new_metal_buffer(
@@ -367,7 +458,9 @@ impl Renderer {
                 draw_images_pipeline_state,
                 draw_glyphs_pipeline_state,
                 crt_pipeline_state,
+                crt_blur_pipeline_state,
                 crt_texture: None,
+                crt_bloom_texture: None,
                 quad_vertices,
                 quad_indices,
                 glyph_cache,
@@ -406,6 +499,27 @@ impl Renderer {
         pipeline
     }
 
+    /// Creates a CRT intermediate texture of the given size.
+    fn new_crt_texture(
+        &self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        width: usize,
+        height: usize,
+    ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let texture_descriptor = MTLTextureDescriptor::new();
+        texture_descriptor.setPixelFormat(self.color_pixel_format);
+        texture_descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        // SAFETY: width/height derive from the drawable's physical size,
+        // which is within Metal's texture limits because the drawable is.
+        unsafe {
+            texture_descriptor.setWidth(width);
+            texture_descriptor.setHeight(height);
+        }
+        device
+            .newTextureWithDescriptor(&texture_descriptor)
+            .expect("device should create a CRT intermediate texture")
+    }
+
     /// Returns the intermediate CRT render target, (re)creating it when the
     /// drawable size (in physical pixels) has changed.
     fn crt_texture(
@@ -422,19 +536,30 @@ impl Renderer {
             }
         }
 
-        let texture_descriptor = MTLTextureDescriptor::new();
-        texture_descriptor.setPixelFormat(self.color_pixel_format);
-        texture_descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
-        // SAFETY: width/height are the drawable's physical size, which is
-        // within Metal's texture limits because the drawable itself is.
-        unsafe {
-            texture_descriptor.setWidth(width);
-            texture_descriptor.setHeight(height);
-        }
-        let texture = device
-            .newTextureWithDescriptor(&texture_descriptor)
-            .expect("device should create a CRT intermediate texture");
+        let texture = self.new_crt_texture(device, width, height);
         self.resources.crt_texture = Some((texture.clone(), width, height));
+        texture
+    }
+
+    /// Returns the half-resolution bloom texture, (re)creating it when the
+    /// drawable size has changed (gapoterm renders its blur at bloomQuality,
+    /// 0.5 by default).
+    fn crt_bloom_texture(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        drawable_size: Vector2F,
+    ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+        let width = (drawable_size.x() as usize / 2).max(1);
+        let height = (drawable_size.y() as usize / 2).max(1);
+
+        if let Some((texture, cached_width, cached_height)) = &self.resources.crt_bloom_texture {
+            if *cached_width == width && *cached_height == height {
+                return texture.clone();
+            }
+        }
+
+        let texture = self.new_crt_texture(device, width, height);
+        self.resources.crt_bloom_texture = Some((texture.clone(), width, height));
         texture
     }
 
@@ -466,16 +591,37 @@ impl Renderer {
         }
 
         let crt_texture = self.crt_texture(ctx.device, ctx.drawable_size);
+        let bloom_texture = self.crt_bloom_texture(ctx.device, ctx.drawable_size);
         let mut render_pass =
             RenderPass::new_with_texture(&self.command_queue, ctx.drawable, &crt_texture);
 
         Frame::new(scene, render_pass.encoder(), &mut self.resources, ctx).draw();
 
-        render_pass.encode_crt_passthrough(
+        let bloom_size = vec2f(
+            (ctx.drawable_size.x() / 2.).max(1.),
+            (ctx.drawable_size.y() / 2.).max(1.),
+        );
+        render_pass.encode_crt_blur(
+            &self.resources.crt_blur_pipeline_state,
+            &self.resources.quad_vertices,
+            &self.resources.quad_indices,
+            &crt_texture,
+            &bloom_texture,
+            bloom_size,
+        );
+
+        let crt_uniforms = shader::PerCrtUniforms::from_config(
+            &scene.rendering_config().crt_effects,
+            ctx.drawable_size,
+            scene.scale_factor(),
+        );
+        render_pass.encode_crt_composite(
             &self.resources.crt_pipeline_state,
             &self.resources.quad_vertices,
             &self.resources.quad_indices,
             &crt_texture,
+            &bloom_texture,
+            &crt_uniforms,
             ctx.drawable_size,
         );
 
@@ -1200,6 +1346,33 @@ mod shader {
         pub fn new(viewport_size: Vector2F) -> Self {
             Self {
                 viewport_size: viewport_size.0,
+            }
+        }
+    }
+
+    impl PerCrtUniforms {
+        /// Derives the effective shader values from a profile's raw values,
+        /// replicating the scaling gapoterm applies in ShaderTerminal.qml:
+        /// curvature x0.6 (screenCurvatureSize) and frame size x0.05, both
+        /// x normalizedWindowScale (1024 / mean logical window dimension);
+        /// bloom x2.5; brightness mapped onto [0.5, 1.5]; RGB shift in UV
+        /// units via (4 / logical width) x totalFontScaling (0.75 default).
+        pub fn from_config(
+            config: &warpui_core::rendering::CrtEffectsConfig,
+            drawable_size: PathfinderVector2F,
+            scale_factor: f32,
+        ) -> Self {
+            let scale = if scale_factor > 0. { scale_factor } else { 1. };
+            let logical_width = drawable_size.x() / scale;
+            let logical_height = drawable_size.y() / scale;
+            let normalized_window_scale =
+                1024. / (0.5 * logical_width + 0.5 * logical_height);
+            Self {
+                screen_curvature: config.screen_curvature * 0.6 * normalized_window_scale,
+                frame_size: config.frame_size * 0.05 * normalized_window_scale,
+                rgb_shift: config.rgb_shift * (4. / logical_width) * 0.75,
+                bloom: config.bloom * 2.5,
+                screen_brightness: 0.5 + config.brightness,
             }
         }
     }

@@ -50,10 +50,39 @@ pub struct GlyphConfig {
 }
 
 /// Options for configuring the CRT post-processing pass (Gapoterm port).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// The effect parameters hold raw profile values (0.0–1.0 sliders, as in
+/// gapoterm's `ApplicationSettings`); the renderer derives the effective
+/// shader uniforms from them and the window size.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrtEffectsConfig {
     /// Whether the scene is rendered through the CRT post-processing pass.
     pub enabled: bool,
+    /// Screen curvature amount (gapoterm `screenCurvature`).
+    pub screen_curvature: f32,
+    /// Frame size used by the curvature padding (gapoterm `_frameSize`).
+    pub frame_size: f32,
+    /// Bloom strength (gapoterm `bloom`).
+    pub bloom: f32,
+    /// Horizontal RGB shift amount (gapoterm `rgbShift`).
+    pub rgb_shift: f32,
+    /// Brightness amount (gapoterm `brightness`).
+    pub brightness: f32,
+}
+
+impl Default for CrtEffectsConfig {
+    fn default() -> Self {
+        // M1: parameters are hardcoded to gapoterm's "Default Amber" profile.
+        // Loading the active theme's profile is M6; a settings UI is Phase 3.
+        Self {
+            enabled: false,
+            screen_curvature: 0.2,
+            frame_size: 0.1,
+            bloom: 0.6,
+            rgb_shift: 0.0,
+            brightness: 0.5,
+        }
+    }
 }
 
 /// Power preference for GPU for rendering.
@@ -69,7 +98,7 @@ pub enum GPUPowerPreference {
 
 /// Options for configuring rendering at the application level. These options
 /// will apply for the entirety of a frame, but may change between frames.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Config {
     /// Configuration options relating to glyph rendering.
     pub glyphs: GlyphConfig,
