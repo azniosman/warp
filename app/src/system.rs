@@ -1,7 +1,9 @@
 cfg_if::cfg_if! {
     if #[cfg(not(target_family = "wasm"))] {
+        mod hud_info;
         mod info;
         mod memory_footprint;
+        pub use hud_info::HudInfo;
         pub use info::SystemInfo;
     }
 }
