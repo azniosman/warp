@@ -6,8 +6,8 @@
 
 use std::borrow::Cow;
 
-use warp_core::ui::theme::Fill;
 use warp_core::ui::theme::color::internal_colors;
+use warp_core::ui::theme::Fill;
 use warpui::elements::{
     ConstrainedBox, Container, CrossAxisAlignment, Element, Empty, Flex, FormattedTextElement,
     MainAxisSize, ParentElement, Rect, Shrinkable,
@@ -137,7 +137,11 @@ pub(crate) fn meter(
         .finish()
 }
 
-fn label_value_row(appearance: &Appearance, label: &str, value: String) -> Box<dyn Element> {
+pub(crate) fn label_value_row(
+    appearance: &Appearance,
+    label: &str,
+    value: String,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.background();
     Flex::row()
