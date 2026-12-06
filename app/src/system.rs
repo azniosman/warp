@@ -3,7 +3,7 @@ cfg_if::cfg_if! {
         mod hud_info;
         mod info;
         mod memory_footprint;
-        pub use hud_info::HudInfo;
+        pub use hud_info::{HudInfo, InterfaceInfo};
         pub use info::SystemInfo;
     }
 }
