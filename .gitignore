@@ -70,3 +70,6 @@ __pycache__/
 # Project notes
 .note/
 .claude/scheduled_tasks.lock
+
+# Local build artifact
+warp-gapoterm-phase1.zip
